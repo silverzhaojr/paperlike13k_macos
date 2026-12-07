@@ -294,6 +294,8 @@ class NativeDaemonManager: ObservableObject {
         queue.async { self.sendCommand(cmd: 0x01, opt: UInt8(newValue)) }
     }
     
+    private var brightnessWork: DispatchWorkItem?
+    
     func updateBrightness(_ newValue: Int) {
         lastUserChange = Date()
         brightness = newValue
@@ -307,7 +309,14 @@ class NativeDaemonManager: ObservableObject {
             rememberBrightnessWork = work
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.0, execute: work)
         }
-        queue.async { self.sendCommand(cmd: 0x09, opt: UInt8(newValue)) }
+        // A slider drag produces many values: only the one the slider rests on is sent.
+        brightnessWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self = self else { return }
+            self.queue.async { self.sendCommand(cmd: 0x09, opt: UInt8(newValue)) }
+        }
+        brightnessWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15, execute: work)
     }
     
     func updateFrontLight(_ newValue: Int) {
