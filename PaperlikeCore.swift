@@ -117,18 +117,12 @@ class SerialPort {
     }
 }
 
-private enum DisplayLocation {
-    case all
-    case embedded
-    case external
-}
-
 enum DisplayDriverInitializer {
     static func applyInitOverrides() {
-        setProperties(["enableDither": kCFBooleanFalse], target: .all)
+        setProperties(["enableDither": kCFBooleanFalse])
     }
 
-    private static func setProperties(_ props: [String: CFTypeRef], target: DisplayLocation) {
+    private static func setProperties(_ props: [String: CFTypeRef]) {
         var iterator = io_iterator_t()
         defer { IOObjectRelease(iterator) }
 
@@ -139,12 +133,6 @@ enum DisplayDriverInitializer {
             let service = IOIteratorNext(iterator)
             if service == IO_OBJECT_NULL { break }
             defer { IOObjectRelease(service) }
-
-            let externalValue = IORegistryEntryCreateCFProperty(service, "external" as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue()
-            let isExternal = (externalValue as? Bool) ?? false
-
-            if isExternal && target == .embedded { continue }
-            if !isExternal && target == .external { continue }
 
             for (key, value) in props {
                 _ = IORegistryEntrySetCFProperty(service, key as CFString, value)
@@ -233,9 +221,6 @@ class NativeDaemonManager: ObservableObject {
                 self.serialPort = port
                 print("Connected to \(portPath), draining...")
                 _ = port.readAvailable()
-                
-                // Give the controller a moment after the port is opened.
-                usleep(300_000)
                 
                 // An open port only means the USB serial adapter is there. Only a reply to a query shows
                 // that the display's controller is answering. (A powered-off panel does not matter: the
@@ -429,8 +414,7 @@ class NativeDaemonManager: ObservableObject {
     private func queryExistingSettings() {
         print("Querying device configuration...")
         
-        // Python script queries 0x10 and 0x13 first
-        _ = sendQuerySync(opt: 0x10) // MCU version
+        // The MCU version (0x10) has just been read by connectAndInit.
         _ = sendQuerySync(opt: 0x13) // Display version
         
         readDeviceState()

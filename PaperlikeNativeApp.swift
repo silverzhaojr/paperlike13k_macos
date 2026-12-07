@@ -398,7 +398,7 @@ struct ContentView: View {
                 }
             }
 
-            // Controls are disabled while the display does not answer; Refresh, Settings and Quit stay enabled.
+            // Controls are disabled while the display does not answer (Refresh too, below); Settings and Quit stay enabled.
             Group {
             HStack(spacing: 6) {
                 ForEach(modeOptions, id: \.value) { modeOption in
