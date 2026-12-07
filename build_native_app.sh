@@ -11,6 +11,7 @@ RESOURCES_DIR="$CONTENTS_DIR/Resources"
 echo "Creating App Bundle Directory Structure..."
 mkdir -p "$MACOS_DIR"
 mkdir -p "$RESOURCES_DIR"
+cp AppIcon.icns "$RESOURCES_DIR/AppIcon.icns" || { echo "Icon copy failed."; exit 1; }
 
 echo "Writing Info.plist..."
 cat <<EOF > "$CONTENTS_DIR/Info.plist"
