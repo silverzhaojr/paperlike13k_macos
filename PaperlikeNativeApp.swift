@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import ServiceManagement
 
 class AppDelegate: NSObject, NSApplicationDelegate {
     var daemonManager = NativeDaemonManager()
@@ -168,6 +169,45 @@ class GlobalShortcutManager: ObservableObject {
     }
 }
 
+/// Launch at login, through the system login items (macOS 13+). The toggle shows the real
+/// registration state instead of a value stored by the app.
+enum LoginItem {
+    /// Registered counts as on, including while macOS still asks the user to approve it.
+    static var isEnabled: Bool {
+        let status = SMAppService.mainApp.status
+        return status == .enabled || status == .requiresApproval
+    }
+    
+    static func setEnabled(_ enabled: Bool) {
+        do {
+            if enabled {
+                try SMAppService.mainApp.register()
+            } else {
+                try SMAppService.mainApp.unregister()
+            }
+        } catch {
+            print("Login item change failed: \(error)")
+        }
+    }
+}
+
+/// Observable copy of the login item state, so the toggle redraws after it changes. The system
+/// status itself is not observable.
+final class LoginItemState: ObservableObject {
+    @Published var enabled = LoginItem.isEnabled
+    
+    func setEnabled(_ value: Bool) {
+        LoginItem.setEnabled(value)
+        enabled = LoginItem.isEnabled
+    }
+    
+    /// Re-read the system state. Nothing notifies the app when the login item is changed from
+    /// System Settings, so this runs whenever the settings window is shown.
+    func refresh() {
+        enabled = LoginItem.isEnabled
+    }
+}
+
 /// Holds which shortcut is being recorded (nil = none). An ObservableObject is used instead of
 /// `@State`, because `@State` is a macro that needs the SwiftUI macro plugin, which is missing with
 /// only the Command Line Tools installed (no full Xcode).
@@ -178,6 +218,7 @@ final class RecordingState: ObservableObject {
 struct SettingsView: View {
     @ObservedObject var shortcutManager: GlobalShortcutManager
     @StateObject private var recording = RecordingState()
+    @StateObject private var loginItem = LoginItemState()
     
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -196,6 +237,15 @@ struct SettingsView: View {
                 .font(.caption)
                 .foregroundColor(.secondary)
         }
+        Text("General")
+            .font(.headline)
+            .padding(.top, 8)
+        Form {
+            Toggle("Launch at Login", isOn: Binding(
+                get: { loginItem.enabled },
+                set: { loginItem.setEnabled($0) }
+            ))
+        }
         }
         .padding(20)
         .frame(width: 420, height: 430)
@@ -204,6 +254,11 @@ struct SettingsView: View {
             KeyEventHandlingView(action: $recording.action, shortcutManager: shortcutManager)
                 .frame(width: 0, height: 0)
         )
+        // The window is reused, so this fires every time it is opened or clicked, not only once.
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { note in
+            guard SettingsWindowManager.shared.owns(note.object as? NSWindow) else { return }
+            loginItem.refresh()
+        }
     }
     
     private func shortcutRow(_ action: ShortcutAction) -> some View {
