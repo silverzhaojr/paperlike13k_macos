@@ -7,8 +7,15 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     
     func applicationDidFinishLaunching(_ notification: Notification) {
         DisplayDriverInitializer.applyInitOverrides()
-        shortcutManager.onTriggerForceRefresh = { [weak self] in
-            self?.daemonManager.forceRefresh()
+        shortcutManager.onTrigger = { [weak self] action in
+            // While disconnected nothing can be sent, so a shortcut must not change what the UI shows
+            // or saves. (The menu's controls are disabled then; shortcuts are the only way in.)
+            guard let self = self, self.daemonManager.isConnected else { return }
+            if let mode = action.mode {
+                self.daemonManager.updateMode(mode)
+            } else {
+                self.daemonManager.forceRefresh()
+            }
         }
         // This is called once the app and its event loop are ready
         print("App finished launching, managers initialized.")
@@ -35,7 +42,7 @@ class SettingsWindowManager {
     func showWindow(shortcutManager: GlobalShortcutManager) {
         if window == nil {
             let hostingController = NSHostingController(rootView: SettingsView(shortcutManager: shortcutManager))
-            let win = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 450, height: 200),
+            let win = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 460, height: 470),
                                styleMask: [.titled, .closable],
                                backing: .buffered,
                                defer: false)
@@ -48,149 +55,233 @@ class SettingsWindowManager {
         NSApp.activate(ignoringOtherApps: true)
         window?.makeKeyAndOrderFront(nil)
     }
+    
+    func owns(_ candidate: NSWindow?) -> Bool {
+        candidate != nil && candidate === window
+    }
 }
 
-// Global Shortcut Manager using AppKit
-class GlobalShortcutManager: ObservableObject {
-    @Published var refreshKeyCode: UInt16?
-    @Published var refreshModifiers: NSEvent.ModifierFlags?
-    var onTriggerForceRefresh: (() -> Void)?
+/// Things a global shortcut can do.
+enum ShortcutAction: String, CaseIterable, Identifiable {
+    case refresh, mode1, mode2, mode3, mode4
     
-    // Carbon doesn't need a global monitor reference like NSEvent does
-    // but we can wrap it in our manager.
+    var id: String { rawValue }
+    
+    var title: String {
+        switch self {
+        case .refresh: return "Refresh"
+        case .mode1: return "Mode Web"
+        case .mode2: return "Mode Text"
+        case .mode3: return "Mode Image"
+        case .mode4: return "Mode Active"
+        }
+    }
+    
+    /// Display mode to switch to, nil for refresh.
+    var mode: Int? {
+        switch self {
+        case .refresh: return nil
+        case .mode1: return 1
+        case .mode2: return 2
+        case .mode3: return 3
+        case .mode4: return 4
+        }
+    }
+    
+    /// Carbon hotkey id (unique per action).
+    var hotKeyID: UInt32 {
+        UInt32((ShortcutAction.allCases.firstIndex(of: self) ?? 0) + 1)
+    }
+    
+    /// UserDefaults key prefix. Refresh keeps the keys of older versions ("refreshKeyCode", ...).
+    var defaultsPrefix: String { rawValue }
+}
 
+struct ShortcutBinding {
+    var keyCode: UInt16
+    var modifiers: NSEvent.ModifierFlags
+}
+
+// Global Shortcut Manager using Carbon hotkeys (no Accessibility permission needed)
+class GlobalShortcutManager: ObservableObject {
+    @Published var bindings: [ShortcutAction: ShortcutBinding] = [:]
+    /// Why a shortcut is not active (registration refused by the system). Shown in the settings.
+    @Published var failures: [ShortcutAction: String] = [:]
+    var onTrigger: ((ShortcutAction) -> Void)?
     
     init() {
-        loadShortcut()
-        setupCarbonHotkey()
+        for action in ShortcutAction.allCases {
+            load(action)
+        }
     }
     
     deinit {
-        CarbonHotkeyManager.shared.unregister()
+        CarbonHotkeyManager.shared.unregisterAll()
     }
     
-    func saveShortcut(keyCode: UInt16, modifiers: NSEvent.ModifierFlags) {
-        self.refreshKeyCode = keyCode
-        self.refreshModifiers = modifiers
-        UserDefaults.standard.set(Int(keyCode), forKey: "refreshKeyCode")
-        UserDefaults.standard.set(modifiers.rawValue, forKey: "refreshModifiers")
-        setupCarbonHotkey()
-    }
-    
-    func clearShortcut() {
-        self.refreshKeyCode = nil
-        self.refreshModifiers = nil
-        UserDefaults.standard.removeObject(forKey: "refreshKeyCode")
-        UserDefaults.standard.removeObject(forKey: "refreshModifiers")
-        CarbonHotkeyManager.shared.unregister()
-    }
-    
-    private func loadShortcut() {
-        if UserDefaults.standard.object(forKey: "refreshKeyCode") != nil {
-            self.refreshKeyCode = UInt16(UserDefaults.standard.integer(forKey: "refreshKeyCode"))
-            self.refreshModifiers = NSEvent.ModifierFlags(rawValue: UInt(UserDefaults.standard.integer(forKey: "refreshModifiers")))
-            setupCarbonHotkey()
-        }
-    }
-    
-    private func setupCarbonHotkey() {
-        guard let code = refreshKeyCode, let mods = refreshModifiers else { return }
-        
-        CarbonHotkeyManager.shared.register(keyCode: code, modifiers: mods) {
-            if let onTriggerForceRefresh = self.onTriggerForceRefresh {
-                onTriggerForceRefresh()
-            } else {
-                DispatchQueue.main.async {
-                    NotificationCenter.default.post(name: NSNotification.Name("TriggerForceRefresh"), object: nil)
-                }
+    /// Registers first and saves only if the system accepted it. On failure the previous
+    /// shortcut (if any) stays active and the reason is published in `failures`.
+    func save(_ action: ShortcutAction, keyCode: UInt16, modifiers: NSEvent.ModifierFlags) {
+        let new = ShortcutBinding(keyCode: keyCode, modifiers: modifiers)
+        let status = register(action, new)
+        if status == noErr {
+            bindings[action] = new
+            failures[action] = nil
+            UserDefaults.standard.set(Int(keyCode), forKey: action.defaultsPrefix + "KeyCode")
+            UserDefaults.standard.set(modifiers.rawValue, forKey: action.defaultsPrefix + "Modifiers")
+        } else {
+            failures[action] = CarbonHotkeyManager.failureText(status)
+            // The failed attempt removed the old registration; put it back.
+            if let old = bindings[action] {
+                _ = register(action, old)
             }
         }
     }
+    
+    func clear(_ action: ShortcutAction) {
+        bindings[action] = nil
+        failures[action] = nil
+        UserDefaults.standard.removeObject(forKey: action.defaultsPrefix + "KeyCode")
+        UserDefaults.standard.removeObject(forKey: action.defaultsPrefix + "Modifiers")
+        CarbonHotkeyManager.shared.unregister(id: action.hotKeyID)
+    }
+    
+    /// A saved shortcut that cannot be registered now (e.g. another app took it) stays listed,
+    /// with the reason, so the user can see it is inactive.
+    private func load(_ action: ShortcutAction) {
+        let defaults = UserDefaults.standard
+        guard defaults.object(forKey: action.defaultsPrefix + "KeyCode") != nil else { return }
+        let binding = ShortcutBinding(
+            keyCode: UInt16(defaults.integer(forKey: action.defaultsPrefix + "KeyCode")),
+            modifiers: NSEvent.ModifierFlags(rawValue: UInt(defaults.integer(forKey: action.defaultsPrefix + "Modifiers"))))
+        bindings[action] = binding
+        let status = register(action, binding)
+        if status != noErr {
+            failures[action] = CarbonHotkeyManager.failureText(status)
+        }
+    }
+    
+    private func register(_ action: ShortcutAction, _ binding: ShortcutBinding) -> OSStatus {
+        CarbonHotkeyManager.shared.register(id: action.hotKeyID, keyCode: binding.keyCode, modifiers: binding.modifiers) { [weak self] in
+            self?.onTrigger?(action)
+        }
+    }
+}
+
+/// Holds which shortcut is being recorded (nil = none). An ObservableObject is used instead of
+/// `@State`, because `@State` is a macro that needs the SwiftUI macro plugin, which is missing with
+/// only the Command Line Tools installed (no full Xcode).
+final class RecordingState: ObservableObject {
+    @Published var action: ShortcutAction?
 }
 
 struct SettingsView: View {
     @ObservedObject var shortcutManager: GlobalShortcutManager
-    @State private var isRecording = false
+    @StateObject private var recording = RecordingState()
     
     var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+        Text("Shortcuts")
+            .font(.headline)
         Form {
             Section {
-                HStack {
-                    Text("Refresh Shortcut:")
-                    Spacer()
-                    Button(action: {
-                        isRecording = true
-                    }) {
-                        if isRecording {
-                            Text("Type Shortcut...")
-                                .foregroundColor(.red)
-                        } else {
-                            Text(shortcutText())
-                        }
-                    }
-                    .buttonStyle(PlainButtonStyle())
-                    .padding(4)
-                    .background(Color.secondary.opacity(0.2))
-                    .cornerRadius(4)
-                    
-                    if shortcutManager.refreshKeyCode != nil {
-                        Button(action: {
-                            shortcutManager.clearShortcut()
-                        }) {
-                            Image(systemName: "xmark.circle.fill")
-                                .foregroundColor(.secondary)
-                        }
-                        .buttonStyle(PlainButtonStyle())
-                    }
+                ForEach(ShortcutAction.allCases) { action in
+                    shortcutRow(action)
                 }
             }
-            Text("Note: Global shortcuts NO LONGER require Accessibility permissions.")
+            Text("A shortcut must include ⌘, ⌥, or ⌃. Shift can be added, but not used alone.")
+                .font(.caption)
+                .foregroundColor(.secondary)
+            Text("Global shortcuts do not require Accessibility permission.")
                 .font(.caption)
                 .foregroundColor(.secondary)
         }
+        }
         .padding(20)
-        .frame(width: 400, height: 150)
+        .frame(width: 420, height: 430)
         // Background listening for key events when recording
         .background(
-            KeyEventHandlingView(isRecording: $isRecording, shortcutManager: shortcutManager)
+            KeyEventHandlingView(action: $recording.action, shortcutManager: shortcutManager)
                 .frame(width: 0, height: 0)
         )
     }
     
-    private func shortcutText() -> String {
-        guard let mods = shortcutManager.refreshModifiers, let code = shortcutManager.refreshKeyCode else {
+    private func shortcutRow(_ action: ShortcutAction) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+        HStack {
+            Text("\(action.title):")
+            Spacer()
+            Button(action: {
+                // Clicking again while recording cancels it.
+                recording.action = (recording.action == action) ? nil : action
+            }) {
+                if recording.action == action {
+                    Text("Type Shortcut...")
+                        .foregroundColor(.red)
+                } else {
+                    Text(shortcutText(action))
+                }
+            }
+            .buttonStyle(PlainButtonStyle())
+            .padding(4)
+            .background(Color.secondary.opacity(0.2))
+            .cornerRadius(4)
+            
+            if shortcutManager.bindings[action] != nil {
+                Button(action: {
+                    shortcutManager.clear(action)
+                }) {
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundColor(.secondary)
+                }
+                .buttonStyle(PlainButtonStyle())
+            }
+        }
+        if let failure = shortcutManager.failures[action] {
+            Text(failure)
+                .font(.caption)
+                .foregroundColor(.red)
+        }
+        }
+    }
+    
+    private func shortcutText(_ action: ShortcutAction) -> String {
+        guard let binding = shortcutManager.bindings[action] else {
             return "Click to Record"
         }
         
         var text = ""
-        if mods.contains(.control) { text += "⌃" }
-        if mods.contains(.option) { text += "⌥" }
-        if mods.contains(.shift) { text += "⇧" }
-        if mods.contains(.command) { text += "⌘" }
-        
-        // Basic mapping for common keys, typically one would use a Carbon table 
-        // to map keycodes to characters, but for a simple UI this suffices or we just show KeyCode
-        text += String(format: "[Key %d]", code) 
+        if binding.modifiers.contains(.control) { text += "⌃" }
+        if binding.modifiers.contains(.option) { text += "⌥" }
+        if binding.modifiers.contains(.shift) { text += "⇧" }
+        if binding.modifiers.contains(.command) { text += "⌘" }
+        text += CarbonHotkeyManager.keyName(binding.keyCode)
         return text
     }
 }
 
 // Invisible NSViewRepresentable to capture key events when recording
 struct KeyEventHandlingView: NSViewRepresentable {
-    @Binding var isRecording: Bool
+    @Binding var action: ShortcutAction?
     var shortcutManager: GlobalShortcutManager
     
     func makeNSView(context: Context) -> CustomKeyView {
         let view = CustomKeyView()
         view.onKeyDown = { event in
-            if isRecording {
-                let modifiers = event.modifierFlags.intersection([.command, .shift, .control, .option])
-                if !modifiers.isEmpty {
-                    // Save shortcut
-                    shortcutManager.saveShortcut(keyCode: event.keyCode, modifiers: modifiers)
-                    isRecording = false
-                    return true // Handled
-                }
+            guard let current = action else { return false }
+            // Esc cancels the recording and keeps the current shortcut.
+            if event.keyCode == 53 {
+                action = nil
+                return true
+            }
+            let modifiers = event.modifierFlags.intersection([.command, .shift, .control, .option])
+            // The system rejects a hotkey whose only modifier is Shift (Shift-2 is just "@"),
+            // so ⌘, ⌥, or ⌃ is required. Recording stays open until a valid combination is pressed.
+            let acceptable = modifiers.contains(.command) || modifiers.contains(.option) || modifiers.contains(.control)
+            if acceptable {
+                shortcutManager.save(current, keyCode: event.keyCode, modifiers: modifiers)
+                action = nil
+                return true // Handled
             }
             return false // Not handled
         }
@@ -199,7 +290,7 @@ struct KeyEventHandlingView: NSViewRepresentable {
     }
     
     func updateNSView(_ nsView: CustomKeyView, context: Context) {
-        if isRecording {
+        if action != nil {
             DispatchQueue.main.async { nsView.window?.makeFirstResponder(nsView) }
         }
     }
@@ -215,6 +306,12 @@ class CustomKeyView: NSView {
             return true
         }
         return super.performKeyEquivalent(with: event)
+    }
+    
+    // A plain key such as Esc may arrive here instead of performKeyEquivalent.
+    override func keyDown(with event: NSEvent) {
+        if let handler = onKeyDown, handler(event) { return }
+        super.keyDown(with: event)
     }
 }
 
@@ -315,8 +412,5 @@ struct ContentView: View {
         }
         .padding()
         .frame(width: 280)
-        .onReceive(NotificationCenter.default.publisher(for: NSNotification.Name("TriggerForceRefresh"))) { _ in
-            manager.forceRefresh()
-        }
     }
 }
