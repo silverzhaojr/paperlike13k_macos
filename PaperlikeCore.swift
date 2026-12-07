@@ -91,6 +91,18 @@ class SerialPort {
         return fileDescriptor != -1
     }
     
+    /// False once the handle is dead (for example after the adapter was unplugged), even though this
+    /// object still exists. Makes no change to the port and does no I/O.
+    func isAlive() -> Bool {
+        guard fileDescriptor != -1 else { return false }
+        var options = termios()
+        if tcgetattr(fileDescriptor, &options) == -1 {
+            print("  Serial handle check failed: \(String(cString: strerror(errno)))")
+            return false
+        }
+        return true
+    }
+    
     static func findWCHPort() -> String? {
         let fm = FileManager.default
         if let items = try? fm.contentsOfDirectory(atPath: "/dev") {
@@ -257,6 +269,13 @@ class NativeDaemonManager: ObservableObject {
         }
     }
     
+    /// Close the port without changing what the status shows. Used when a connection is about to be
+    /// replaced at once, so the user does not see a state that is only passing.
+    private func closePortQuietly() {
+        serialPort?.closePort()
+        serialPort = nil
+    }
+    
     /// Close the port and show why. There is no background retry: the next connection attempt happens
     /// when the menu opens (see refreshFromDevice).
     private func dropPortLocked(_ message: String) {
@@ -268,12 +287,22 @@ class NativeDaemonManager: ObservableObject {
         }
     }
     
+    /// Runs on the serial queue. False when there is no working connection. A handle that has died
+    /// (for example after the adapter was unplugged) is dropped here, so the status shows why.
+    private func connectionUsable() -> Bool {
+        guard let port = serialPort else { return false }
+        if port.isAlive() { return true }
+        dropPortLocked("USB serial connection lost")
+        return false
+    }
+    
     func updateMode(_ newValue: Int) {
         let changedAt = Date()
         lastUserChange = changedAt
         mode = newValue
         UserDefaults.standard.set(newValue, forKey: modeDefaultsKey)
         queue.async {
+            guard self.connectionUsable() else { return }
             // Drop leftovers (late replies, old pushes) first, so what arrives after the mode
             // command is only about this change.
             _ = self.serialPort?.readAvailable()
@@ -291,7 +320,10 @@ class NativeDaemonManager: ObservableObject {
     func updateSpeed(_ newValue: Int) {
         lastUserChange = Date()
         speed = newValue
-        queue.async { self.sendCommand(cmd: 0x01, opt: UInt8(newValue)) }
+        queue.async {
+            guard self.connectionUsable() else { return }
+            self.sendCommand(cmd: 0x01, opt: UInt8(newValue))
+        }
     }
     
     private var brightnessWork: DispatchWorkItem?
@@ -313,7 +345,10 @@ class NativeDaemonManager: ObservableObject {
         brightnessWork?.cancel()
         let work = DispatchWorkItem { [weak self] in
             guard let self = self else { return }
-            self.queue.async { self.sendCommand(cmd: 0x09, opt: UInt8(newValue)) }
+            self.queue.async {
+                guard self.connectionUsable() else { return }
+                self.sendCommand(cmd: 0x09, opt: UInt8(newValue))
+            }
         }
         brightnessWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.15, execute: work)
@@ -324,6 +359,7 @@ class NativeDaemonManager: ObservableObject {
         lastUserChange = changedAt
         frontLight = newValue
         queue.async {
+            guard self.connectionUsable() else { return }
             // Drop leftovers first, so what arrives after the command is only about this change.
             _ = self.serialPort?.readAvailable()
             self.sendCommand(cmd: 0x07, opt: UInt8(newValue))
@@ -348,6 +384,7 @@ class NativeDaemonManager: ObservableObject {
         let work = DispatchWorkItem { [weak self] in
             guard let self = self else { return }
             self.queue.async {
+                guard self.connectionUsable() else { return }
                 self.sendCommand(cmd: 0x08, opt: UInt8(newValue))
                 // The device switches to (and turns on) mix mode when the temperature is set:
                 // read the light mode back so the picker follows.
@@ -363,7 +400,10 @@ class NativeDaemonManager: ObservableObject {
     }
     
     func forceRefresh() {
-        queue.async { self.sendCommand(cmd: 0x03, opt: 0x01) }
+        queue.async {
+            guard self.connectionUsable() else { return }
+            self.sendCommand(cmd: 0x03, opt: 0x01)
+        }
     }
     
     private func sendCommand(cmd: UInt8, opt: UInt8) {
@@ -401,20 +441,23 @@ class NativeDaemonManager: ObservableObject {
     func refreshFromDevice() {
         queue.async { [weak self] in
             guard let self = self else { return }
-            // The USB adapter was unplugged: its device node is gone, so the old handle is useless.
-            // Drop it now and look for the adapter again, instead of making the user open the menu twice.
-            if let port = self.serialPort, !FileManager.default.fileExists(atPath: port.path) {
-                self.dropPortLocked("USB serial adapter unplugged")
+            // A handle that has died (for example the adapter was unplugged) is closed now. The status is
+            // not touched here: connecting again follows at once, and it sets the real state.
+            if let port = self.serialPort, !port.isAlive() {
+                self.closePortQuietly()
             }
-            // No port held (not connected, or dropped earlier): try to connect now. Connecting also reads
-            // the settings, so there is nothing more to do on success.
-            guard let port = self.serialPort, port.isOpen() else {
+            // No port held (not connected, or closed just now): connect. Connecting also reads the
+            // settings, so there is nothing more to do on success.
+            guard self.serialPort != nil else {
                 self.connectAndInit()
                 return
             }
             // An open port is not enough (see connectAndInit): the display controller has to answer.
             guard self.sendQuerySync(opt: 0x10) != nil else {
-                self.dropPortLocked("Display controller not responding")
+                // The held connection is dead: close it and connect again right away. This is one
+                // attempt in this menu open, not a retry loop.
+                self.closePortQuietly()
+                self.connectAndInit()
                 return
             }
             self.readDeviceState()
