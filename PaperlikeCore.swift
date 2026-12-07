@@ -114,7 +114,6 @@ private enum DisplayLocation {
 enum DisplayDriverInitializer {
     static func applyInitOverrides() {
         setProperties(["enableDither": kCFBooleanFalse], target: .all)
-        setProperties(["uniformity2D": kCFBooleanFalse], target: .embedded)
     }
 
     private static func setProperties(_ props: [String: CFTypeRef], target: DisplayLocation) {
