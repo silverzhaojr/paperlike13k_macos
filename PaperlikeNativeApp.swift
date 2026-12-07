@@ -377,8 +377,7 @@ struct ContentView: View {
         (1, "Web"),
         (2, "Text"),
         (3, "Image"),
-        (4, "Active"),
-        (5, "Heavy")
+        (4, "Active")
     ]
 
     var body: some View {
@@ -399,17 +398,24 @@ struct ContentView: View {
                 }
             }
 
+            // Controls are disabled while the display does not answer; Refresh, Settings and Quit stay enabled.
+            Group {
             HStack(spacing: 6) {
                 ForEach(modeOptions, id: \.value) { modeOption in
-                    Button(modeOption.title) {
+                    // Style and hit area live inside the label: with .plain, modifiers applied outside
+                    // the Button are not clickable, only the text was.
+                    Button {
                         manager.updateMode(modeOption.value)
+                    } label: {
+                        Text(modeOption.title)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 5)
+                            .background(manager.mode == modeOption.value ? Color.accentColor : Color.secondary.opacity(0.2))
+                            .foregroundColor(manager.mode == modeOption.value ? .white : .primary)
+                            .cornerRadius(6)
+                            .contentShape(RoundedRectangle(cornerRadius: 6))
                     }
                     .buttonStyle(.plain)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 5)
-                    .background(manager.mode == modeOption.value ? Color.accentColor : Color.secondary.opacity(0.2))
-                    .foregroundColor(manager.mode == modeOption.value ? .white : .primary)
-                    .cornerRadius(6)
                 }
             }
 
@@ -422,7 +428,7 @@ struct ContentView: View {
                 Slider(value: Binding(
                     get: { Double(manager.speed) },
                     set: { manager.updateSpeed(Int($0)) }
-                ), in: 1...8, step: 1)
+                ), in: 1...9, step: 1)
             }
 
             VStack(alignment: .leading, spacing: 4) {
@@ -434,6 +440,7 @@ struct ContentView: View {
                     Text("Off").tag(0)
                     Text("Cold").tag(1)
                     Text("Warm").tag(2)
+                    Text("Mix").tag(3)
                 }
                 .pickerStyle(SegmentedPickerStyle())
             }
@@ -450,12 +457,31 @@ struct ContentView: View {
                 ), in: 0...64, step: 1)
             }
 
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    Text("Color Temperature:")
+                    Text("\(manager.temperature)").monospacedDigit()
+                }
+                Slider(value: Binding(
+                    get: { Double(manager.temperature) },
+                    set: { manager.updateTemperature(Int($0)) }
+                ), in: 0...100, step: 1)
+                HStack {
+                    Text("Warm").font(.caption2).foregroundColor(.secondary)
+                    Spacer()
+                    Text("Cold").font(.caption2).foregroundColor(.secondary)
+                }
+            }
+            }
+            .disabled(!manager.isConnected)
+
             Divider()
 
             HStack {
                 Button("Refresh") {
                     manager.forceRefresh()
                 }
+                .disabled(!manager.isConnected)
                 Spacer()
                 Button("Settings...") {
                     SettingsWindowManager.shared.showWindow(shortcutManager: shortcutManager)
@@ -467,5 +493,11 @@ struct ContentView: View {
         }
         .padding()
         .frame(width: 280)
+        // The menu window becomes key every time it opens: re-read the device state, because the
+        // display's own buttons can change the mode or front light behind the app's back.
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { note in
+            guard !SettingsWindowManager.shared.owns(note.object as? NSWindow) else { return }
+            manager.refreshFromDevice()
+        }
     }
 }

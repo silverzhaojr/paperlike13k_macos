@@ -191,6 +191,8 @@ class NativeDaemonManager: ObservableObject {
     @Published var mode: Int = 3
     @Published var speed: Int = 5
     @Published var brightness: Int = 32
+    /// Color temperature 0...100 (0 = warm preset, 100 = cold preset).
+    @Published var temperature: Int = 50
     @Published var frontLight: Int = 0
     @Published var isConnected: Bool = false
     @Published var lastError: String = ""
@@ -200,11 +202,19 @@ class NativeDaemonManager: ObservableObject {
     private var readBuffer: String = ""
     private let queue = DispatchQueue(label: "com.paperlike.serialQueue")
     private let modeDefaultsKey = "paperlikeMode"
+    /// Last non-zero brightness set from this app. The device reports brightness 0 while the front
+    /// light is off, so this is what the slider shows then.
+    private let brightnessDefaultsKey = "lastBrightness"
+    private var rememberBrightnessWork: DispatchWorkItem?
+    /// Time of the last change made from this app (main thread). See readDeviceState().
+    private var lastUserChange = Date.distantPast
     
     init() {
-        if UserDefaults.standard.object(forKey: modeDefaultsKey) != nil {
-            mode = UserDefaults.standard.integer(forKey: modeDefaultsKey)
-        }
+        // Only accept values that can be sent (1...4); older versions could store Heavy or readback codes.
+        let storedMode = UserDefaults.standard.integer(forKey: modeDefaultsKey)
+        if (1...4).contains(storedMode) { mode = storedMode }
+        let storedBrightness = UserDefaults.standard.integer(forKey: brightnessDefaultsKey)
+        if (1...64).contains(storedBrightness) { brightness = storedBrightness }
         queue.async {
             self.connectAndInit()
         }
@@ -216,11 +226,6 @@ class NativeDaemonManager: ObservableObject {
             let port = SerialPort(path: portPath)
             if port.openPort() {
                 self.serialPort = port
-                DispatchQueue.main.async {
-                    self.isConnected = true
-                    self.lastError = ""
-                }
-                
                 print("Connected to \(portPath), draining...")
                 _ = port.readAvailable()
                 
@@ -229,6 +234,20 @@ class NativeDaemonManager: ObservableObject {
                 
                 // Give it some time to wake up after activation
                 usleep(300_000)
+                
+                // An open port only means the USB serial adapter is there. Only a reply to a query shows
+                // that the display's controller is answering. (A powered-off panel does not matter: the
+                // controller stays reachable over USB and answers anyway.)
+                guard let mcu = sendQuerySync(opt: 0x10) else {   // 0x10 = MCU version
+                    print("The display controller did not answer the MCU version query")
+                    dropPortLocked("Display controller not responding")
+                    return
+                }
+                print("  - MCU version: \(mcu)")
+                DispatchQueue.main.async {
+                    self.isConnected = true
+                    self.lastError = ""
+                }
                 
                 // Query current settings
                 queryExistingSettings()
@@ -248,41 +267,115 @@ class NativeDaemonManager: ObservableObject {
         }
     }
     
+    /// Close the port and show why. There is no background retry: the next connection attempt happens
+    /// when the menu opens (see refreshFromDevice).
+    private func dropPortLocked(_ message: String) {
+        serialPort?.closePort()
+        serialPort = nil
+        DispatchQueue.main.async {
+            self.isConnected = false
+            self.lastError = message
+        }
+    }
+    
     private func startKeepAliveTimer() {
         // Ping every 10 seconds.
         timer = Timer.scheduledTimer(withTimeInterval: 10.0, repeats: true) { [weak self] _ in
             guard let self = self else { return }
             self.queue.async {
+                // Keepalive only while a port is held. When disconnected there is no background retry:
+                // the connection is attempted when the menu opens (see refreshFromDevice).
                 if let port = self.serialPort, port.isOpen() {
                     _ = port.readAvailable()
                     self.sendCommand(cmd: 0x20, opt: 0x01)
-                } else {
-                    // Try to reconnect
-                    self.connectAndInit()
                 }
             }
         }
     }
     
     func updateMode(_ newValue: Int) {
+        let changedAt = Date()
+        lastUserChange = changedAt
         mode = newValue
         UserDefaults.standard.set(newValue, forKey: modeDefaultsKey)
-        queue.async { self.sendCommand(cmd: 0x02, opt: UInt8(newValue)) }
+        queue.async {
+            // Drop leftovers (late replies, old pushes) first, so what arrives after the mode
+            // command is only about this change.
+            _ = self.serialPort?.readAvailable()
+            self.sendCommand(cmd: 0x02, opt: UInt8(newValue))
+            // The device keeps a separate speed (contrast) per mode: read the new mode's value back so
+            // the slider follows. Skipped if the user changed something else in the meantime.
+            if let val = self.sendQuerySync(opt: 0x01, drainFirst: false) {
+                DispatchQueue.main.async {
+                    if self.lastUserChange == changedAt { self.speed = Int(val) }
+                }
+            }
+        }
     }
     
     func updateSpeed(_ newValue: Int) {
+        lastUserChange = Date()
         speed = newValue
         queue.async { self.sendCommand(cmd: 0x01, opt: UInt8(newValue)) }
     }
     
     func updateBrightness(_ newValue: Int) {
+        lastUserChange = Date()
         brightness = newValue
+        // Only a value the slider has rested on for a second is remembered, so the values passed
+        // while dragging down to 0 (...3, 2, 1) are not.
+        rememberBrightnessWork?.cancel()
+        rememberBrightnessWork = nil
+        if newValue > 0 {
+            let key = brightnessDefaultsKey
+            let work = DispatchWorkItem { UserDefaults.standard.set(newValue, forKey: key) }
+            rememberBrightnessWork = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.0, execute: work)
+        }
         queue.async { self.sendCommand(cmd: 0x09, opt: UInt8(newValue)) }
     }
     
     func updateFrontLight(_ newValue: Int) {
+        let changedAt = Date()
+        lastUserChange = changedAt
         frontLight = newValue
-        queue.async { self.sendCommand(cmd: 0x07, opt: UInt8(newValue)) }
+        queue.async {
+            // Drop leftovers first, so what arrives after the command is only about this change.
+            _ = self.serialPort?.readAvailable()
+            self.sendCommand(cmd: 0x07, opt: UInt8(newValue))
+            // The device sets the color temperature itself when the light mode changes (cold = 100,
+            // warm = 0, mix = the last custom value): read it back so the slider follows.
+            // Not when switching off: the device then reports 70, which is not a real setting.
+            guard newValue != 0, let val = self.sendQuerySync(opt: 0x08, drainFirst: false) else { return }
+            DispatchQueue.main.async {
+                if self.lastUserChange == changedAt { self.temperature = Int(val) }
+            }
+        }
+    }
+    
+    private var temperatureWork: DispatchWorkItem?
+    
+    func updateTemperature(_ newValue: Int) {
+        let changedAt = Date()
+        lastUserChange = changedAt
+        temperature = newValue
+        // A slider drag produces many values: only the one the slider rests on is sent.
+        temperatureWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self = self else { return }
+            self.queue.async {
+                self.sendCommand(cmd: 0x08, opt: UInt8(newValue))
+                // The device switches to (and turns on) mix mode when the temperature is set:
+                // read the light mode back so the picker follows.
+                if let val = self.sendQuerySync(opt: 0x07) {
+                    DispatchQueue.main.async {
+                        if self.lastUserChange == changedAt { self.frontLight = Int(val) }
+                    }
+                }
+            }
+        }
+        temperatureWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15, execute: work)
     }
     
     func forceRefresh() {
@@ -297,6 +390,18 @@ class NativeDaemonManager: ObservableObject {
         usleep(100_000)
     }
     
+    /// The mode number the device reports differs from the one that is set (1...4).
+    /// Observed on a 13KF: Web = 6, Text = 2, Image = 3, Active = 7. Unknown values are ignored.
+    /// Only ever SEND 1...4: other values garble the screen.
+    static func modeFromDevice(_ raw: UInt8) -> Int? {
+        switch raw {
+        case 6: return 1   // Web
+        case 7: return 4   // Active
+        case 1...4: return Int(raw)
+        default: return nil
+        }
+    }
+
     private func queryExistingSettings() {
         print("Querying device configuration...")
         
@@ -304,39 +409,100 @@ class NativeDaemonManager: ObservableObject {
         _ = sendQuerySync(opt: 0x10) // MCU version
         _ = sendQuerySync(opt: 0x13) // Display version
         
+        readDeviceState()
+    }
+    
+    /// Re-read the state from the device (the display's own buttons can change it behind our back).
+    /// Called when the menu opens; there is no polling.
+    func refreshFromDevice() {
+        queue.async { [weak self] in
+            guard let self = self else { return }
+            // The USB adapter was unplugged: its device node is gone, so the old handle is useless.
+            // Drop it now and look for the adapter again, instead of making the user open the menu twice.
+            if let port = self.serialPort, !FileManager.default.fileExists(atPath: port.path) {
+                self.dropPortLocked("USB serial adapter unplugged")
+            }
+            // No port held (not connected, or dropped earlier): try to connect now. Connecting also reads
+            // the settings, so there is nothing more to do on success.
+            guard let port = self.serialPort, port.isOpen() else {
+                self.connectAndInit()
+                return
+            }
+            // An open port is not enough (see connectAndInit): the display controller has to answer.
+            guard self.sendQuerySync(opt: 0x10) != nil else {
+                self.dropPortLocked("Display controller not responding")
+                return
+            }
+            self.readDeviceState()
+        }
+    }
+    
+    /// Read the settings that can be changed on the display itself and show them.
+    /// Must run on the serial queue.
+    private func readDeviceState() {
+        // A value read from the device is only shown if the user did not change anything in the
+        // meantime: the commands of a change sit behind this read, so the read would be stale.
+        let startedAt = Date()
+        func show(_ update: @escaping () -> Void) {
+            DispatchQueue.main.async {
+                if self.lastUserChange < startedAt { update() }
+            }
+        }
+        
         // Mode
         if let val = sendQuerySync(opt: 0x02) {
-            print("  - Mode: \(val)")
-            DispatchQueue.main.async {
-                self.mode = Int(val)
-                UserDefaults.standard.set(Int(val), forKey: self.modeDefaultsKey)
+            print("  - Mode (raw): \(val)")
+            if let mode = NativeDaemonManager.modeFromDevice(val) {
+                show {
+                    self.mode = mode
+                    UserDefaults.standard.set(mode, forKey: self.modeDefaultsKey)
+                }
             }
         }
         // Speed
         if let val = sendQuerySync(opt: 0x01) {
             print("  - Speed: \(val)")
-            DispatchQueue.main.async { self.speed = Int(val) }
+            show { self.speed = Int(val) }
         }
-        // Brightness
-        if let val = sendQuerySync(opt: 0x09) {
-            print("  - Brightness: \(val)")
-            DispatchQueue.main.async { self.brightness = Int(val) }
-        }
-        // Front Light
+        // Front Light first: with the light off the device reports brightness 0, which is not the
+        // user's brightness, so the brightness slider is then left alone.
+        var lightIsOn = false
         if let val = sendQuerySync(opt: 0x07) {
             print("  - Front Light: \(val)")
-            DispatchQueue.main.async { self.frontLight = Int(val) }
+            lightIsOn = (val != 0)
+            show { self.frontLight = Int(val) }
+        }
+        // Brightness
+        if lightIsOn, let val = sendQuerySync(opt: 0x09) {
+            print("  - Brightness: \(val)")
+            show { self.brightness = Int(val) }
+        }
+        // Color temperature: with the light off the device reports 70, which is not a real setting.
+        if lightIsOn, let val = sendQuerySync(opt: 0x08) {
+            print("  - Color Temperature: \(val)")
+            show { self.temperature = Int(val) }
         }
     }
     
-    private func sendQuerySync(opt: UInt8) -> UInt8? {
+    /// Parameters the device also pushes on its own as `<param-id> <value>` packets whenever they
+    /// change (speed/contrast, mode, color temperature, brightness).
+    private static let pushedParams: Set<UInt8> = [0x01, 0x02, 0x08, 0x09]
+    
+    /// `drainFirst`: drop anything still in the buffer (e.g. the ack of a command sent just before),
+    /// so it is not taken for the reply to this query. Pass false right after a state change, when
+    /// the value pushed by the device is already waiting in the buffer.
+    private func sendQuerySync(opt: UInt8, drainFirst: Bool = true) -> UInt8? {
         guard let port = serialPort, port.isOpen() else { return nil }
         let packet = PaperlikeProtocol.makePacket(cmd: 0x0A, opt: opt)
+        if drainFirst { _ = port.readAvailable() }
         print("  TX Query [\(String(format: "%02X", opt))]: \(packet)")
         port.writeString(packet)
         
         // Clear local buffer for this sync query to avoid stale responses
         self.readBuffer = ""
+        
+        let param = String(format: "%02X", opt)
+        let acceptsPush = NativeDaemonManager.pushedParams.contains(opt)
         
         // Wait up to 1.5s for response (30 * 50ms)
         for i in 0..<30 {
@@ -347,27 +513,30 @@ class NativeDaemonManager: ObservableObject {
                 print("  RX Raw [\(i)]: \(incoming)")
                 
                 let packets = PaperlikeProtocol.parsePackets(self.readBuffer)
-                for p in packets {
-                    print("  Parsed packet: cmd=\(String(format: "%02X", p.cmd)), opt=\(String(format: "%02X", p.opt)), payload=\(p.payload)")
-                    
-                    if p.cmd == 0xF0 {
-                        // Response for query 0x0A is cmd 0xF0.
-                        // The device might not echo the 'opt' byte, so we accept any 0xF0 here
-                        // as long as we just sent a query.
-                        if p.payload.count >= 4 {
-                            let start = p.payload.index(p.payload.startIndex, offsetBy: 2)
-                            let end = p.payload.index(p.payload.startIndex, offsetBy: 4)
-                            if let val = UInt8(p.payload[start..<end], radix: 16) {
-                                // Reset buffer after finding our target
-                                self.readBuffer = ""
-                                return val
-                            }
-                        }
+                
+                // Query replies look like `F0 0A <param> <value>`. Set acknowledgements look like
+                // `F0 <cmd> 00...` and must not be mistaken for a reply (they would read as 0).
+                if let reply = packets.first(where: {
+                    $0.cmd == 0xF0 && $0.opt == 0x0A && $0.payload.hasPrefix(param)
+                }), reply.payload.count >= 4 {
+                    let start = reply.payload.index(reply.payload.startIndex, offsetBy: 2)
+                    let end = reply.payload.index(reply.payload.startIndex, offsetBy: 4)
+                    if let val = UInt8(reply.payload[start..<end], radix: 16) {
+                        self.readBuffer = ""
+                        return val
                     }
+                }
+                
+                // Right after a state change the query reply is slow, but the device has already pushed
+                // the new value (`<param-id> <value>`): use the latest one.
+                if acceptsPush, let push = packets.last(where: { $0.cmd == opt }) {
+                    print("  Pushed value for opt \(param): \(push.opt)")
+                    self.readBuffer = ""
+                    return push.opt
                 }
             }
         }
-        print("  Query timeout for opt \(String(format: "%02X", opt))")
+        print("  Query timeout for opt \(param)")
         return nil
     }
     
