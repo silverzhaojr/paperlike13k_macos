@@ -19,12 +19,11 @@
   - Swift native app (`PaperlikeNativeApp.swift` + `PaperlikeCore.swift`): menu bar UI that talks directly to the serial device and keeps it alive.
 - Protocol logic is mirrored in both implementations:
   - Packet format: 24 ASCII hex chars, uppercase only, `5FF5` prefix and `A0FA` suffix.
-  - Core commands include mode/speed/brightness/front-light updates, query (`0x0A`), refresh (`0x03`), and activate/deactivate (`0x20`).
+  - Core commands include mode/speed/brightness/front-light updates, query (`0x0A`), and refresh (`0x03`). The Swift app does not send `0x20` (see key conventions).
 - In the Swift app, `NativeDaemonManager` owns device lifecycle:
   - Connects to `/dev/cu.usbserial*` or `/dev/cu.wchusbserial*`
-  - Performs activation and startup queries
-  - Sends periodic keepalive pings every 10s
-  - Reconnects automatically if the port is lost.
+  - Performs startup queries
+  - No background timers or pings. State is re-read and reconnection is attempted when the menu opens.
 - Global hotkey support is implemented via Carbon (`CarbonHotkeyManager.swift`) and wired into `GlobalShortcutManager` in `PaperlikeNativeApp.swift`.
 - Packaging is manual: `build_native_app.sh` writes `Info.plist` and compiles Swift files with `swiftc` into `PaperlikeNative.app` (no Xcode project/workspace in this repo).
 
@@ -32,6 +31,6 @@
 
 - Preserve protocol casing and framing exactly; lowercase hex payloads are ignored by the MCU.
 - Keep serial settings aligned across implementations: 115200, 8N1, no flow control, DTR/RTS low.
-- Treat `0x20 0x01` as required keepalive/activation and send `0x20 0x00` during shutdown paths.
+- Do not send `0x20` from the Swift app: it is not needed for activation or keepalive, and it changes the MCU dithering setting. Keep the app's system-level changes to a minimum.
 - Keep UI thread safety in Swift by publishing UI state changes on `DispatchQueue.main`.
 - Persist Swift UI user settings in `UserDefaults` with existing keys (`paperlikeMode`, `refreshKeyCode`, `refreshModifiers`) instead of introducing new storage patterns.

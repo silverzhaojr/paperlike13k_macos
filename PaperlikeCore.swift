@@ -149,11 +149,6 @@ struct PaperlikeProtocol {
         return "5FF5\(cmdHex)\(optHex)000000000000A0FA"
     }
     
-    // Command 0x20 Opt 0x01
-    static var activateDisplayCommand: String {
-        return makePacket(cmd: 0x20, opt: 0x01)
-    }
-    
     static func parsePackets(_ data: String) -> [(cmd: UInt8, opt: UInt8, payload: String)] {
         var results: [(cmd: UInt8, opt: UInt8, payload: String)] = []
         let text = data.uppercased()
@@ -198,7 +193,6 @@ class NativeDaemonManager: ObservableObject {
     @Published var lastError: String = ""
     
     private var serialPort: SerialPort?
-    private var timer: Timer?
     private var readBuffer: String = ""
     private let queue = DispatchQueue(label: "com.paperlike.serialQueue")
     private let modeDefaultsKey = "paperlikeMode"
@@ -218,7 +212,6 @@ class NativeDaemonManager: ObservableObject {
         queue.async {
             self.connectAndInit()
         }
-        startKeepAliveTimer()
     }
     
     private func connectAndInit() {
@@ -229,10 +222,7 @@ class NativeDaemonManager: ObservableObject {
                 print("Connected to \(portPath), draining...")
                 _ = port.readAvailable()
                 
-                print("Activating display...")
-                sendCommand(cmd: 0x20, opt: 0x01)
-                
-                // Give it some time to wake up after activation
+                // Give the controller a moment after the port is opened.
                 usleep(300_000)
                 
                 // An open port only means the USB serial adapter is there. Only a reply to a query shows
@@ -275,21 +265,6 @@ class NativeDaemonManager: ObservableObject {
         DispatchQueue.main.async {
             self.isConnected = false
             self.lastError = message
-        }
-    }
-    
-    private func startKeepAliveTimer() {
-        // Ping every 10 seconds.
-        timer = Timer.scheduledTimer(withTimeInterval: 10.0, repeats: true) { [weak self] _ in
-            guard let self = self else { return }
-            self.queue.async {
-                // Keepalive only while a port is held. When disconnected there is no background retry:
-                // the connection is attempted when the menu opens (see refreshFromDevice).
-                if let port = self.serialPort, port.isOpen() {
-                    _ = port.readAvailable()
-                    self.sendCommand(cmd: 0x20, opt: 0x01)
-                }
-            }
         }
     }
     
@@ -541,10 +516,6 @@ class NativeDaemonManager: ObservableObject {
     }
     
     deinit {
-        timer?.invalidate()
-        if let port = serialPort {
-            sendCommand(cmd: 0x20, opt: 0x00) // Deactivate
-            port.closePort()
-        }
+        serialPort?.closePort()
     }
 }
