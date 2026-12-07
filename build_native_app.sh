@@ -1,6 +1,6 @@
 #!/bin/bash
 
-cd /Users/maoyuankao/src/paperlike/paperlike13k_macos
+cd "$(dirname "$0")" || exit 1
 
 APP_NAME="PaperlikeNative"
 APP_DIR="$APP_NAME.app"
@@ -39,6 +39,6 @@ cat <<EOF > "$CONTENTS_DIR/Info.plist"
 EOF
 
 echo "Compiling Swift UI App..."
-swiftc PaperlikeCore.swift PaperlikeNativeApp.swift CarbonHotkeyManager.swift -o "$MACOS_DIR/$APP_NAME"
+swiftc PaperlikeCore.swift PaperlikeNativeApp.swift CarbonHotkeyManager.swift -o "$MACOS_DIR/$APP_NAME" || { echo "Build failed."; exit 1; }
 
 echo "Done! The app is located at $APP_DIR"
