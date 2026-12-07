@@ -181,8 +181,8 @@ struct PaperlikeProtocol {
     }
 }
 
-// MARK: - Daemon Manager
-class NativeDaemonManager: ObservableObject {
+// MARK: - Display Manager
+class DisplayManager: ObservableObject {
     @Published var mode: Int = 3
     @Published var speed: Int = 5
     @Published var brightness: Int = 32
@@ -463,7 +463,7 @@ class NativeDaemonManager: ObservableObject {
         // Mode
         if let val = sendQuerySync(opt: 0x02) {
             print("  - Mode (raw): \(val)")
-            if let mode = NativeDaemonManager.modeFromDevice(val) {
+            if let mode = DisplayManager.modeFromDevice(val) {
                 show {
                     self.mode = mode
                     UserDefaults.standard.set(mode, forKey: self.modeDefaultsKey)
@@ -513,7 +513,7 @@ class NativeDaemonManager: ObservableObject {
         self.readBuffer = ""
         
         let param = String(format: "%02X", opt)
-        let acceptsPush = NativeDaemonManager.pushedParams.contains(opt)
+        let acceptsPush = DisplayManager.pushedParams.contains(opt)
         
         // Wait up to 1.5s for response (30 * 50ms)
         for i in 0..<30 {

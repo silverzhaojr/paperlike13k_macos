@@ -3,7 +3,7 @@ import AppKit
 import ServiceManagement
 
 class AppDelegate: NSObject, NSApplicationDelegate {
-    var daemonManager = NativeDaemonManager()
+    var displayManager = DisplayManager()
     var shortcutManager = GlobalShortcutManager()
     
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -11,11 +11,11 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         shortcutManager.onTrigger = { [weak self] action in
             // While disconnected nothing can be sent, so a shortcut must not change what the UI shows
             // or saves. (The menu's controls are disabled then; shortcuts are the only way in.)
-            guard let self = self, self.daemonManager.isConnected else { return }
+            guard let self = self, self.displayManager.isConnected else { return }
             if let mode = action.mode {
-                self.daemonManager.updateMode(mode)
+                self.displayManager.updateMode(mode)
             } else {
-                self.daemonManager.forceRefresh()
+                self.displayManager.forceRefresh()
             }
         }
         // This is called once the app and its event loop are ready
@@ -24,12 +24,12 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 }
 
 @main
-struct PaperlikeNativeApp: App {
+struct PaperlikeControlApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
 
     var body: some Scene {
-        MenuBarExtra("Paperlike", systemImage: "display") {
-            ContentView(manager: appDelegate.daemonManager, shortcutManager: appDelegate.shortcutManager)
+        MenuBarExtra("Paperlike Control", systemImage: "display") {
+            ContentView(manager: appDelegate.displayManager, shortcutManager: appDelegate.shortcutManager)
         }
         .menuBarExtraStyle(.window)
     }
@@ -43,13 +43,17 @@ class SettingsWindowManager {
     func showWindow(shortcutManager: GlobalShortcutManager) {
         if window == nil {
             let hostingController = NSHostingController(rootView: SettingsView(shortcutManager: shortcutManager))
-            let win = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 460, height: 470),
-                               styleMask: [.titled, .closable],
+            // Keep the window size under our control so SwiftUI does not clamp it to the content size.
+            hostingController.sizingOptions = []
+            let win = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 280, height: 340),
+                               styleMask: [.titled, .closable, .resizable],
                                backing: .buffered,
                                defer: false)
-            win.center()
-            win.title = "Paperlike Settings"
+            win.title = "Settings"
             win.contentViewController = hostingController
+            // Match the menu's outer size (280 x 380): the frame includes the title bar.
+            win.setContentSize(win.contentRect(forFrameRect: NSRect(x: 0, y: 0, width: 280, height: 380)).size)
+            win.center()
             win.isReleasedWhenClosed = false
             self.window = win
         }
@@ -246,9 +250,10 @@ struct SettingsView: View {
                 set: { loginItem.setEnabled($0) }
             ))
         }
+        .fixedSize(horizontal: false, vertical: true)
         }
-        .padding(20)
-        .frame(width: 420, height: 430)
+        .padding()
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         // Background listening for key events when recording
         .background(
             KeyEventHandlingView(action: $recording.action, shortcutManager: shortcutManager)
@@ -371,7 +376,7 @@ class CustomKeyView: NSView {
 }
 
 struct ContentView: View {
-    @ObservedObject var manager: NativeDaemonManager
+    @ObservedObject var manager: DisplayManager
     @ObservedObject var shortcutManager: GlobalShortcutManager
     private let modeOptions: [(value: Int, title: String)] = [
         (1, "Web"),
@@ -384,7 +389,7 @@ struct ContentView: View {
         VStack(alignment: .leading, spacing: 16) {
             VStack(alignment: .leading, spacing: 4) {
                 HStack {
-                    Text("Paperlike Native Monitor")
+                    Text("Paperlike Control")
                         .font(.headline)
                     Spacer()
                     Circle()
@@ -421,7 +426,7 @@ struct ContentView: View {
 
             VStack(alignment: .leading, spacing: 4) {
                 HStack {
-                    Text("Darkness:")
+                    Text("Contrast:")
                         .frame(width: 100, alignment: .leading)
                     Text("\(manager.speed)").monospacedDigit()
                 }
