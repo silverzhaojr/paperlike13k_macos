@@ -228,6 +228,13 @@ class DisplayManager: ObservableObject {
     @Published var frontLight: Int = 0
     @Published var isConnected: Bool = false
     @Published var lastError: String = ""
+    /// Panel and front light, e.g. "13K Monochrome, front light". Set on connect, shown under the title.
+    @Published var panelInfo: String = ""
+    /// False only when the MCU version says the display has no front light (0x10/0x11). The controls
+    /// for the front light are then hidden. Unknown MCU versions keep them.
+    @Published var hasFrontLight: Bool = true
+    /// Same as hasFrontLight, read on the serial queue (the published one is set on the main thread).
+    private var deviceHasFrontLight = true
     
     private var serialPort: SerialPort?
     private var readBuffer: String = ""
@@ -290,7 +297,7 @@ class DisplayManager: ObservableObject {
             }
             
             // Query current settings
-            queryExistingSettings()
+            queryExistingSettings(mcu: mcu)
             return
         }
         
@@ -482,13 +489,43 @@ class DisplayManager: ObservableObject {
         }
     }
 
-    private func queryExistingSettings() {
+    private func queryExistingSettings(mcu: UInt8) {
         print("Querying device configuration...")
         
-        // The MCU version (0x10) has just been read by connectAndInit.
-        _ = sendQuerySync(opt: 0x13) // Display version
+        // The MCU version (0x10) has just been read by connectAndInit. 0x13 gives the panel:
+        // 0x01 = 13K color, 0x02 = 13K monochrome.
+        let family = sendQuerySync(opt: 0x13)
+        if let family = family { print("  - Panel (raw): \(family)") }
+        let info = DisplayManager.panelDescription(family: family, mcu: mcu)
+        let hasLight = DisplayManager.frontLightPresent(mcu: mcu)
+        deviceHasFrontLight = hasLight
+        DispatchQueue.main.async {
+            self.panelInfo = info
+            self.hasFrontLight = hasLight
+        }
         
         readDeviceState()
+    }
+    
+    /// MCU 0x30/0x31 has a front light, 0x10/0x11 has none. Other values: assume it has one.
+    static func frontLightPresent(mcu: UInt8) -> Bool {
+        (mcu & 0xFE) != 0x10
+    }
+    
+    /// "13K Monochrome, front light". MCU 0x30/0x31 has a front light, 0x10/0x11 has none.
+    static func panelDescription(family: UInt8?, mcu: UInt8) -> String {
+        let panel: String
+        switch family {
+        case 0x01?: panel = "13K Color"
+        case 0x02?: panel = "13K Monochrome"
+        case let value?: panel = String(format: "13K (model 0x%02X)", value)
+        case nil: panel = "13K"
+        }
+        switch mcu & 0xFE {
+        case 0x30: return "\(panel), front light"
+        case 0x10: return "\(panel), no front light"
+        default: return panel
+        }
     }
     
     /// Re-read the state from the device (the display's own buttons can change it behind our back).
@@ -548,6 +585,8 @@ class DisplayManager: ObservableObject {
         }
         // Front Light first: with the light off the device reports brightness 0, which is not the
         // user's brightness, so the brightness slider is then left alone.
+        // No front light: 0x07, 0x08 and 0x09 are not asked at all.
+        guard deviceHasFrontLight else { return }
         var lightIsOn = false
         if let val = sendQuerySync(opt: 0x07) {
             print("  - Front Light: \(val)")

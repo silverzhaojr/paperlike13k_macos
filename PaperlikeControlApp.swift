@@ -396,6 +396,11 @@ struct ContentView: View {
                         .fill(manager.isConnected ? Color.green : Color.red)
                         .frame(width: 10, height: 10)
                 }
+                if manager.isConnected && !manager.panelInfo.isEmpty {
+                    Text(manager.panelInfo)
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
                 if !manager.lastError.isEmpty {
                     Text(manager.lastError)
                         .font(.caption)
@@ -436,6 +441,8 @@ struct ContentView: View {
                 ), in: 1...9, step: 1)
             }
 
+            // Front light, brightness and color temperature are only there on a display with a front light.
+            if manager.hasFrontLight {
             VStack(alignment: .leading, spacing: 4) {
                 Text("Front Light:")
                 Picker("", selection: Binding(
@@ -476,6 +483,7 @@ struct ContentView: View {
                     Spacer()
                     Text("Cold").font(.caption2).foregroundColor(.secondary)
                 }
+            }
             }
             }
             .disabled(!manager.isConnected)
