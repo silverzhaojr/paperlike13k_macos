@@ -21,6 +21,15 @@ class SerialPort {
         fileDescriptor = open(path, O_RDWR | O_NOCTTY | O_NONBLOCK)
         guard fileDescriptor != -1 else { return false }
         
+        // Exclusive access: while this port is open, no other process (the command-line tool, another
+        // Paperlike app) can open it. They fail with "Resource busy" instead of sharing it with us.
+        if ioctl(fileDescriptor, TIOCEXCL) == -1 {
+            let err = errno
+            closePort()
+            errno = err
+            return false
+        }
+        
         // Prevent default echoing and special characters.
         var options = termios()
         if tcgetattr(fileDescriptor, &options) == -1 {
@@ -236,7 +245,7 @@ class DisplayManager: ObservableObject {
         let storedMode = UserDefaults.standard.integer(forKey: modeDefaultsKey)
         if (1...4).contains(storedMode) { mode = storedMode }
         let storedBrightness = UserDefaults.standard.integer(forKey: brightnessDefaultsKey)
-        if (1...64).contains(storedBrightness) { brightness = storedBrightness }
+        if (1...100).contains(storedBrightness) { brightness = storedBrightness }
         queue.async {
             self.connectAndInit()
         }
@@ -328,9 +337,6 @@ class DisplayManager: ObservableObject {
         UserDefaults.standard.set(newValue, forKey: modeDefaultsKey)
         queue.async {
             guard self.connectionUsable() else { return }
-            // Drop leftovers (late replies, old pushes) first, so what arrives after the mode
-            // command is only about this change.
-            _ = self.serialPort?.readAvailable()
             self.sendCommand(cmd: 0x02, opt: UInt8(newValue))
             // The device keeps a separate speed (contrast) per mode: read the new mode's value back so
             // the slider follows. Skipped if the user changed something else in the meantime.
@@ -385,8 +391,6 @@ class DisplayManager: ObservableObject {
         frontLight = newValue
         queue.async {
             guard self.connectionUsable() else { return }
-            // Drop leftovers first, so what arrives after the command is only about this change.
-            _ = self.serialPort?.readAvailable()
             self.sendCommand(cmd: 0x07, opt: UInt8(newValue))
             // The device sets the color temperature itself when the light mode changes (cold = 100,
             // warm = 0, mix = the last custom value): read it back so the slider follows.
@@ -431,12 +435,39 @@ class DisplayManager: ObservableObject {
         }
     }
     
+    /// Sends a command and waits for the device to acknowledge it (`F0 <cmd> …`), for at most 300 ms.
+    /// The firmware does not always acknowledge, so a missing acknowledgement is not an error and the
+    /// command is not sent again. At least 100 ms pass before the next command in any case.
+    /// Whatever else arrives meanwhile, such as the values the device pushes after a change, stays in
+    /// `readBuffer` for the caller. Must run on the serial queue.
     private func sendCommand(cmd: UInt8, opt: UInt8) {
         guard let port = serialPort, port.isOpen() else { return }
         let packet = PaperlikeProtocol.makePacket(cmd: cmd, opt: opt)
+        // Drop leftovers (late replies, old pushes) first: they must not be taken for this command's
+        // acknowledgement, and what arrives afterwards is only about this change.
+        _ = port.readAvailable()
+        readBuffer = ""
+        
+        let start = Date()
         port.writeString(packet)
-        // give it time to flush on native IO
-        usleep(100_000)
+        var acknowledged = false
+        while !acknowledged && Date().timeIntervalSince(start) < 0.3 {
+            usleep(10_000)
+            let incoming = port.readAvailable()
+            if incoming.isEmpty { continue }
+            readBuffer += incoming
+            acknowledged = PaperlikeProtocol.parsePackets(readBuffer).contains {
+                $0.cmd == 0xF0 && $0.opt == cmd
+            }
+        }
+        if !acknowledged {
+            print("  No acknowledgement for command \(String(format: "%02X", cmd))")
+        }
+        
+        let elapsed = Date().timeIntervalSince(start)
+        if elapsed < 0.1 {
+            usleep(UInt32((0.1 - elapsed) * 1_000_000))
+        }
     }
     
     /// The mode number the device reports differs from the one that is set (1...4).
@@ -539,18 +570,19 @@ class DisplayManager: ObservableObject {
     /// change (speed/contrast, mode, color temperature, brightness).
     private static let pushedParams: Set<UInt8> = [0x01, 0x02, 0x08, 0x09]
     
-    /// `drainFirst`: drop anything still in the buffer (e.g. the ack of a command sent just before),
-    /// so it is not taken for the reply to this query. Pass false right after a state change, when
-    /// the value pushed by the device is already waiting in the buffer.
+    /// `drainFirst`: drop anything still waiting (e.g. the acknowledgement of a command sent just
+    /// before), so it is not taken for the reply to this query. Pass false right after a state change
+    /// made with `sendCommand`: what the device pushed meanwhile is then still in `readBuffer`.
     private func sendQuerySync(opt: UInt8, drainFirst: Bool = true) -> UInt8? {
         guard let port = serialPort, port.isOpen() else { return nil }
         let packet = PaperlikeProtocol.makePacket(cmd: 0x0A, opt: opt)
-        if drainFirst { _ = port.readAvailable() }
+        if drainFirst {
+            _ = port.readAvailable()
+            // Clear local buffer for this sync query to avoid stale responses
+            self.readBuffer = ""
+        }
         print("  TX Query [\(String(format: "%02X", opt))]: \(packet)")
         port.writeString(packet)
-        
-        // Clear local buffer for this sync query to avoid stale responses
-        self.readBuffer = ""
         
         let param = String(format: "%02X", opt)
         let acceptsPush = DisplayManager.pushedParams.contains(opt)
@@ -562,7 +594,9 @@ class DisplayManager: ObservableObject {
             if !incoming.isEmpty {
                 self.readBuffer += incoming
                 print("  RX Raw [\(i)]: \(incoming)")
-                
+            }
+            // Also look at what an earlier sendCommand left in the buffer, even if nothing new came in.
+            if !self.readBuffer.isEmpty {
                 let packets = PaperlikeProtocol.parsePackets(self.readBuffer)
                 
                 // Query replies look like `F0 0A <param> <value>`. Set acknowledgements look like

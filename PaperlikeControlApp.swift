@@ -459,7 +459,7 @@ struct ContentView: View {
                 Slider(value: Binding(
                     get: { Double(manager.brightness) },
                     set: { manager.updateBrightness(Int($0)) }
-                ), in: 0...64, step: 1)
+                ), in: 0...100, step: 1)
             }
 
             VStack(alignment: .leading, spacing: 4) {
