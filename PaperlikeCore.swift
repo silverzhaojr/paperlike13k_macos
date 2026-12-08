@@ -103,17 +103,45 @@ class SerialPort {
         return true
     }
     
-    static func findWCHPort() -> String? {
-        let fm = FileManager.default
-        if let items = try? fm.contentsOfDirectory(atPath: "/dev") {
-            // Sort to prefer cu.wchusbserial or cu.usbserial
-            for item in items.sorted() {
-                if item.hasPrefix("cu.usbserial") || item.hasPrefix("cu.wchusbserial") {
-                    return "/dev/" + item
-                }
+    /// Serial ports of CH340 adapters (USB id 1A86:7523), sorted by path. Only if none is found by USB
+    /// id, any `cu.usbserial*` / `cu.wchusbserial*` name is accepted. A CH340 is not necessarily the
+    /// display's, so the caller still has to check that the controller answers.
+    static func findCH340Ports() -> [String] {
+        let byUSBID = findPortsByUSBID(vendor: 0x1A86, product: 0x7523)
+        return byUSBID.isEmpty ? findPortsByName() : byUSBID
+    }
+    
+    private static func findPortsByUSBID(vendor: Int, product: Int) -> [String] {
+        var iterator = io_iterator_t()
+        let ret = IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching("IOSerialBSDClient"), &iterator)
+        guard ret == KERN_SUCCESS else { return [] }
+        defer { IOObjectRelease(iterator) }
+        
+        let options = IOOptionBits(kIORegistryIterateRecursively | kIORegistryIterateParents)
+        var paths: [String] = []
+        while true {
+            let service = IOIteratorNext(iterator)
+            if service == IO_OBJECT_NULL { break }
+            defer { IOObjectRelease(service) }
+            
+            guard let path = IORegistryEntryCreateCFProperty(service, "IOCalloutDevice" as CFString, kCFAllocatorDefault, 0)?
+                .takeRetainedValue() as? String else { continue }
+            // The USB ids are properties of the device node above the serial node.
+            func usbValue(_ key: String) -> Int? {
+                IORegistryEntrySearchCFProperty(service, kIOServicePlane, key as CFString, kCFAllocatorDefault, options) as? Int
+            }
+            if usbValue("idVendor") == vendor && usbValue("idProduct") == product {
+                paths.append(path)
             }
         }
-        return nil
+        return paths.sorted()
+    }
+    
+    private static func findPortsByName() -> [String] {
+        guard let items = try? FileManager.default.contentsOfDirectory(atPath: "/dev") else { return [] }
+        return items.sorted()
+            .filter { $0.hasPrefix("cu.usbserial") || $0.hasPrefix("cu.wchusbserial") }
+            .map { "/dev/" + $0 }
     }
 }
 
@@ -215,42 +243,54 @@ class DisplayManager: ObservableObject {
     }
     
     private func connectAndInit() {
-        if let portPath = SerialPort.findWCHPort() {
-            let port = SerialPort(path: portPath)
-            if port.openPort() {
-                self.serialPort = port
-                print("Connected to \(portPath), draining...")
-                _ = port.readAvailable()
-                
-                // An open port only means the USB serial adapter is there. Only a reply to a query shows
-                // that the display's controller is answering. (A powered-off panel does not matter: the
-                // controller stays reachable over USB and answers anyway.)
-                guard let mcu = sendQuerySync(opt: 0x10) else {   // 0x10 = MCU version
-                    print("The display controller did not answer the MCU version query")
-                    dropPortLocked("Display controller not responding")
-                    return
-                }
-                print("  - MCU version: \(mcu)")
-                DispatchQueue.main.async {
-                    self.isConnected = true
-                    self.lastError = ""
-                }
-                
-                // Query current settings
-                queryExistingSettings()
-                return
-            } else {
-                let errString = String(cString: strerror(errno))
-                DispatchQueue.main.async {
-                    self.isConnected = false
-                    self.lastError = "Failed to open port: \(errString)"
-                }
-            }
-        } else {
+        let candidates = SerialPort.findCH340Ports()
+        guard !candidates.isEmpty else {
             DispatchQueue.main.async {
                 self.isConnected = false
                 self.lastError = "No CH340 / USB serial port found"
             }
+            return
+        }
+        
+        // Any CH340 adapter matches, not only the display's: use the first port whose controller answers.
+        var openError: String?
+        var openedAny = false
+        for portPath in candidates {
+            let port = SerialPort(path: portPath)
+            guard port.openPort() else {
+                openError = String(cString: strerror(errno))
+                continue
+            }
+            openedAny = true
+            self.serialPort = port
+            print("Connected to \(portPath), draining...")
+            _ = port.readAvailable()
+            
+            // An open port only means the USB serial adapter is there. Only a reply to a query shows
+            // that the display's controller is answering. (A powered-off panel does not matter: the
+            // controller stays reachable over USB and answers anyway.)
+            guard let mcu = sendQuerySync(opt: 0x10) else {   // 0x10 = MCU version
+                print("\(portPath) did not answer the MCU version query")
+                closePortQuietly()
+                continue
+            }
+            print("  - MCU version: \(mcu)")
+            DispatchQueue.main.async {
+                self.isConnected = true
+                self.lastError = ""
+            }
+            
+            // Query current settings
+            queryExistingSettings()
+            return
+        }
+        
+        let message = openedAny
+            ? "Display controller not responding"
+            : "Failed to open port: \(openError ?? "unknown error")"
+        DispatchQueue.main.async {
+            self.isConnected = false
+            self.lastError = message
         }
     }
     
