@@ -1,0 +1,58 @@
+/* Simplified Chinese. The keys are the English source strings in the code. */
+
+/* Window and menu */
+"Settings" = "设置";
+"Settings..." = "设置…";
+"Quit" = "退出";
+"Refresh" = "刷新";
+
+/* Modes */
+"Web" = "网页";
+"Text" = "文字";
+"Image" = "图像";
+"Active" = "动态";
+"Mode Web" = "网页模式";
+"Mode Text" = "文字模式";
+"Mode Image" = "图像模式";
+"Mode Active" = "动态模式";
+
+/* Controls */
+"Contrast:" = "对比度：";
+"Front Light:" = "前光：";
+"Off" = "关闭";
+"Cold" = "冷光";
+"Warm" = "暖光";
+"Mix" = "混合";
+"Brightness:" = "亮度：";
+"Color Temperature:" = "色温：";
+
+/* Settings */
+"Shortcuts" = "快捷键";
+"General" = "通用";
+"Launch at Login" = "登录时启动";
+"Language" = "语言";
+"Follow System" = "跟随系统";
+"A shortcut must include ⌘, ⌥, or ⌃. Shift can be added, but not used alone." = "快捷键必须包含 ⌘、⌥ 或 ⌃，可以再加 Shift，但不能只用 Shift。";
+"Global shortcuts do not require Accessibility permission." = "全局快捷键不需要辅助功能权限。";
+"Type Shortcut..." = "输入快捷键…";
+"Click to Record" = "点击录制";
+
+/* Shortcut registration errors */
+"Already in use by another shortcut or app (error %d)." = "已被其他快捷键或应用占用（错误码 %d）。";
+"The system rejected this key combination (error %d)." = "系统不接受这个按键组合（错误码 %d）。";
+"Could not register this shortcut (error %d)." = "无法注册这个快捷键（错误码 %d）。";
+
+/* Connection */
+"Display not found. Check the USB connection." = "未检测到显示器，请检查 USB 连接。";
+"Display not responding. Unplug and reconnect the USB cable." = "显示器没有响应，请重新插拔 USB 线。";
+"Failed to open port: %@" = "无法打开串口：%@";
+"unknown error" = "未知错误";
+"USB serial connection lost" = "USB 串口连接已断开";
+
+/* Panel description under the title */
+"13K Color" = "13K 彩色版";
+"13K Monochrome" = "13K 黑白版";
+"13K (model 0x%02X)" = "13K（型号 0x%02X）";
+"13K" = "13K";
+"%@, front light" = "%@，有前光";
+"%@, no front light" = "%@，无前光";

@@ -39,6 +39,12 @@ struct PaperlikeControlApp: App {
 class SettingsWindowManager {
     static let shared = SettingsWindowManager()
     private var window: NSWindow?
+
+    private init() {
+        NotificationCenter.default.addObserver(forName: .appLanguageDidChange, object: nil, queue: .main) { [weak self] _ in
+            self?.window?.title = L("Settings")
+        }
+    }
     
     func showWindow(shortcutManager: GlobalShortcutManager) {
         if window == nil {
@@ -49,7 +55,7 @@ class SettingsWindowManager {
                                styleMask: [.titled, .closable, .resizable],
                                backing: .buffered,
                                defer: false)
-            win.title = "Settings"
+            win.title = L("Settings")
             win.contentViewController = hostingController
             // Match the menu's outer size (280 x 380): the frame includes the title bar.
             win.setContentSize(win.contentRect(forFrameRect: NSRect(x: 0, y: 0, width: 280, height: 380)).size)
@@ -74,11 +80,11 @@ enum ShortcutAction: String, CaseIterable, Identifiable {
     
     var title: String {
         switch self {
-        case .refresh: return "Refresh"
-        case .mode1: return "Mode Web"
-        case .mode2: return "Mode Text"
-        case .mode3: return "Mode Image"
-        case .mode4: return "Mode Active"
+        case .refresh: return L("Refresh")
+        case .mode1: return L("Mode Web")
+        case .mode2: return L("Mode Text")
+        case .mode3: return L("Mode Image")
+        case .mode4: return L("Mode Active")
         }
     }
     
@@ -111,7 +117,7 @@ struct ShortcutBinding {
 class GlobalShortcutManager: ObservableObject {
     @Published var bindings: [ShortcutAction: ShortcutBinding] = [:]
     /// Why a shortcut is not active (registration refused by the system). Shown in the settings.
-    @Published var failures: [ShortcutAction: String] = [:]
+    @Published var failures: [ShortcutAction: OSStatus] = [:]
     var onTrigger: ((ShortcutAction) -> Void)?
     
     init() {
@@ -135,7 +141,7 @@ class GlobalShortcutManager: ObservableObject {
             UserDefaults.standard.set(Int(keyCode), forKey: action.defaultsPrefix + "KeyCode")
             UserDefaults.standard.set(modifiers.rawValue, forKey: action.defaultsPrefix + "Modifiers")
         } else {
-            failures[action] = CarbonHotkeyManager.failureText(status)
+            failures[action] = status
             // The failed attempt removed the old registration; put it back.
             if let old = bindings[action] {
                 _ = register(action, old)
@@ -162,7 +168,7 @@ class GlobalShortcutManager: ObservableObject {
         bindings[action] = binding
         let status = register(action, binding)
         if status != noErr {
-            failures[action] = CarbonHotkeyManager.failureText(status)
+            failures[action] = status
         }
     }
     
@@ -221,12 +227,13 @@ final class RecordingState: ObservableObject {
 
 struct SettingsView: View {
     @ObservedObject var shortcutManager: GlobalShortcutManager
+    @ObservedObject private var language = LanguageState.shared
     @StateObject private var recording = RecordingState()
     @StateObject private var loginItem = LoginItemState()
     
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-        Text("Shortcuts")
+        Text(L("Shortcuts"))
             .font(.headline)
         Form {
             Section {
@@ -234,21 +241,40 @@ struct SettingsView: View {
                     shortcutRow(action)
                 }
             }
-            Text("A shortcut must include ⌘, ⌥, or ⌃. Shift can be added, but not used alone.")
+            Text(L("A shortcut must include ⌘, ⌥, or ⌃. Shift can be added, but not used alone."))
                 .font(.caption)
                 .foregroundColor(.secondary)
-            Text("Global shortcuts do not require Accessibility permission.")
+            Text(L("Global shortcuts do not require Accessibility permission."))
                 .font(.caption)
                 .foregroundColor(.secondary)
         }
-        Text("General")
+        Text(L("General"))
             .font(.headline)
             .padding(.top, 8)
         Form {
-            Toggle("Launch at Login", isOn: Binding(
-                get: { loginItem.enabled },
-                set: { loginItem.setEnabled($0) }
-            ))
+            Section {
+                // Same layout as the shortcut rows: label on the left, control on the right.
+                HStack {
+                    Text(L("Launch at Login"))
+                    Spacer()
+                    Toggle("", isOn: Binding(
+                        get: { loginItem.enabled },
+                        set: { loginItem.setEnabled($0) }
+                    ))
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                }
+                HStack {
+                    Text(L("Language"))
+                    Spacer()
+                    Picker("", selection: $language.language) {
+                        Text(L("Follow System")).tag(AppLanguage.system)
+                        Text(verbatim: "简体中文").tag(AppLanguage.simplifiedChinese)
+                        Text(verbatim: "English").tag(AppLanguage.english)
+                    }
+                    .labelsHidden()
+                }
+            }
         }
         .fixedSize(horizontal: false, vertical: true)
         }
@@ -269,14 +295,14 @@ struct SettingsView: View {
     private func shortcutRow(_ action: ShortcutAction) -> some View {
         VStack(alignment: .leading, spacing: 2) {
         HStack {
-            Text("\(action.title):")
+            Text(verbatim: "\(action.title):")
             Spacer()
             Button(action: {
                 // Clicking again while recording cancels it.
                 recording.action = (recording.action == action) ? nil : action
             }) {
                 if recording.action == action {
-                    Text("Type Shortcut...")
+                    Text(L("Type Shortcut..."))
                         .foregroundColor(.red)
                 } else {
                     Text(shortcutText(action))
@@ -297,8 +323,8 @@ struct SettingsView: View {
                 .buttonStyle(PlainButtonStyle())
             }
         }
-        if let failure = shortcutManager.failures[action] {
-            Text(failure)
+        if let status = shortcutManager.failures[action] {
+            Text(CarbonHotkeyManager.failureText(status))
                 .font(.caption)
                 .foregroundColor(.red)
         }
@@ -307,7 +333,7 @@ struct SettingsView: View {
     
     private func shortcutText(_ action: ShortcutAction) -> String {
         guard let binding = shortcutManager.bindings[action] else {
-            return "Click to Record"
+            return L("Click to Record")
         }
         
         var text = ""
@@ -378,12 +404,10 @@ class CustomKeyView: NSView {
 struct ContentView: View {
     @ObservedObject var manager: DisplayManager
     @ObservedObject var shortcutManager: GlobalShortcutManager
-    private let modeOptions: [(value: Int, title: String)] = [
-        (1, "Web"),
-        (2, "Text"),
-        (3, "Image"),
-        (4, "Active")
-    ]
+    @ObservedObject private var language = LanguageState.shared
+    private var modeOptions: [(value: Int, title: String)] {
+        [(1, L("Web")), (2, L("Text")), (3, L("Image")), (4, L("Active"))]
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -396,13 +420,13 @@ struct ContentView: View {
                         .fill(manager.isConnected ? Color.green : Color.red)
                         .frame(width: 10, height: 10)
                 }
-                if manager.isConnected && !manager.panelInfo.isEmpty {
-                    Text(manager.panelInfo)
+                if manager.isConnected, let mcu = manager.mcuVersion {
+                    Text(DisplayManager.panelDescription(family: manager.panelFamily, mcu: mcu))
                         .font(.caption)
                         .foregroundColor(.secondary)
                 }
-                if !manager.lastError.isEmpty {
-                    Text(manager.lastError)
+                if let issue = manager.lastIssue {
+                    Text(issue.text)
                         .font(.caption)
                         .foregroundColor(.red)
                 }
@@ -431,7 +455,7 @@ struct ContentView: View {
 
             VStack(alignment: .leading, spacing: 4) {
                 HStack {
-                    Text("Contrast:")
+                    Text(L("Contrast:"))
                         .frame(width: 100, alignment: .leading)
                     Text("\(manager.speed)").monospacedDigit()
                 }
@@ -444,22 +468,22 @@ struct ContentView: View {
             // Front light, brightness and color temperature are only there on a display with a front light.
             if manager.hasFrontLight {
             VStack(alignment: .leading, spacing: 4) {
-                Text("Front Light:")
+                Text(L("Front Light:"))
                 Picker("", selection: Binding(
                     get: { manager.frontLight },
                     set: { manager.updateFrontLight($0) }
                 )) {
-                    Text("Off").tag(0)
-                    Text("Cold").tag(1)
-                    Text("Warm").tag(2)
-                    Text("Mix").tag(3)
+                    Text(L("Off")).tag(0)
+                    Text(L("Cold")).tag(1)
+                    Text(L("Warm")).tag(2)
+                    Text(L("Mix")).tag(3)
                 }
                 .pickerStyle(SegmentedPickerStyle())
             }
 
             VStack(alignment: .leading, spacing: 4) {
                 HStack {
-                    Text("Brightness:")
+                    Text(L("Brightness:"))
                         .frame(width: 80, alignment: .leading)
                     Text("\(manager.brightness)").monospacedDigit()
                 }
@@ -471,7 +495,7 @@ struct ContentView: View {
 
             VStack(alignment: .leading, spacing: 4) {
                 HStack {
-                    Text("Color Temperature:")
+                    Text(L("Color Temperature:"))
                     Text("\(manager.temperature)").monospacedDigit()
                 }
                 Slider(value: Binding(
@@ -479,9 +503,9 @@ struct ContentView: View {
                     set: { manager.updateTemperature(Int($0)) }
                 ), in: 0...100, step: 1)
                 HStack {
-                    Text("Warm").font(.caption2).foregroundColor(.secondary)
+                    Text(L("Warm")).font(.caption2).foregroundColor(.secondary)
                     Spacer()
-                    Text("Cold").font(.caption2).foregroundColor(.secondary)
+                    Text(L("Cold")).font(.caption2).foregroundColor(.secondary)
                 }
             }
             }
@@ -491,15 +515,15 @@ struct ContentView: View {
             Divider()
 
             HStack {
-                Button("Refresh") {
+                Button(L("Refresh")) {
                     manager.forceRefresh()
                 }
                 .disabled(!manager.isConnected)
                 Spacer()
-                Button("Settings...") {
+                Button(L("Settings...")) {
                     SettingsWindowManager.shared.showWindow(shortcutManager: shortcutManager)
                 }
-                Button("Quit") {
+                Button(L("Quit")) {
                     NSApplication.shared.terminate(nil)
                 }
             }

@@ -90,12 +90,12 @@ class CarbonHotkeyManager {
     /// Human-readable reason for a failed registration, including the system error code.
     static func failureText(_ status: OSStatus) -> String {
         if status == OSStatus(eventHotKeyExistsErr) {
-            return "Already in use by another shortcut or app (error \(status))."
+            return String(format: L("Already in use by another shortcut or app (error %d)."), status)
         }
         if status == OSStatus(eventHotKeyInvalidErr) {
-            return "The system rejected this key combination (error \(status))."
+            return String(format: L("The system rejected this key combination (error %d)."), status)
         }
-        return "Could not register this shortcut (error \(status))."
+        return String(format: L("Could not register this shortcut (error %d)."), status)
     }
     
     func unregister(id: UInt32) {

@@ -218,6 +218,24 @@ struct PaperlikeProtocol {
     }
 }
 
+/// Why the display cannot be used. The text is looked up when it is shown, so it follows the language.
+enum ConnectionIssue: Equatable {
+    case noSerialPort
+    case controllerNotResponding
+    /// The system's reason for failing to open the port, or nil if there is none.
+    case openFailed(String?)
+    case connectionLost
+
+    var text: String {
+        switch self {
+        case .noSerialPort: return L("Display not found. Check the USB connection.")
+        case .controllerNotResponding: return L("Display not responding. Unplug and reconnect the USB cable.")
+        case .openFailed(let reason): return String(format: L("Failed to open port: %@"), reason ?? L("unknown error"))
+        case .connectionLost: return L("USB serial connection lost")
+        }
+    }
+}
+
 // MARK: - Display Manager
 class DisplayManager: ObservableObject {
     @Published var mode: Int = 3
@@ -227,9 +245,11 @@ class DisplayManager: ObservableObject {
     @Published var temperature: Int = 50
     @Published var frontLight: Int = 0
     @Published var isConnected: Bool = false
-    @Published var lastError: String = ""
-    /// Panel and front light, e.g. "13K Monochrome, front light". Set on connect, shown under the title.
-    @Published var panelInfo: String = ""
+    /// Why the display cannot be used, or nil when it can. The text is translated when shown.
+    @Published var lastIssue: ConnectionIssue?
+    /// The panel family (0x13) and MCU version (0x10) read on connect. Shown under the title.
+    @Published var panelFamily: UInt8?
+    @Published var mcuVersion: UInt8?
     /// False only when the MCU version says the display has no front light (0x10/0x11). The controls
     /// for the front light are then hidden. Unknown MCU versions keep them.
     @Published var hasFrontLight: Bool = true
@@ -263,7 +283,7 @@ class DisplayManager: ObservableObject {
         guard !candidates.isEmpty else {
             DispatchQueue.main.async {
                 self.isConnected = false
-                self.lastError = "No CH340 / USB serial port found"
+                self.lastIssue = .noSerialPort
             }
             return
         }
@@ -293,7 +313,7 @@ class DisplayManager: ObservableObject {
             print("  - MCU version: \(mcu)")
             DispatchQueue.main.async {
                 self.isConnected = true
-                self.lastError = ""
+                self.lastIssue = nil
             }
             
             // Query current settings
@@ -301,12 +321,10 @@ class DisplayManager: ObservableObject {
             return
         }
         
-        let message = openedAny
-            ? "Display controller not responding"
-            : "Failed to open port: \(openError ?? "unknown error")"
+        let issue: ConnectionIssue = openedAny ? .controllerNotResponding : .openFailed(openError)
         DispatchQueue.main.async {
             self.isConnected = false
-            self.lastError = message
+            self.lastIssue = issue
         }
     }
     
@@ -319,12 +337,12 @@ class DisplayManager: ObservableObject {
     
     /// Close the port and show why. There is no background retry: the next connection attempt happens
     /// when the menu opens (see refreshFromDevice).
-    private func dropPortLocked(_ message: String) {
+    private func dropPortLocked(_ issue: ConnectionIssue) {
         serialPort?.closePort()
         serialPort = nil
         DispatchQueue.main.async {
             self.isConnected = false
-            self.lastError = message
+            self.lastIssue = issue
         }
     }
     
@@ -333,7 +351,7 @@ class DisplayManager: ObservableObject {
     private func connectionUsable() -> Bool {
         guard let port = serialPort else { return false }
         if port.isAlive() { return true }
-        dropPortLocked("USB serial connection lost")
+        dropPortLocked(.connectionLost)
         return false
     }
     
@@ -496,11 +514,11 @@ class DisplayManager: ObservableObject {
         // 0x01 = 13K color, 0x02 = 13K monochrome.
         let family = sendQuerySync(opt: 0x13)
         if let family = family { print("  - Panel (raw): \(family)") }
-        let info = DisplayManager.panelDescription(family: family, mcu: mcu)
         let hasLight = DisplayManager.frontLightPresent(mcu: mcu)
         deviceHasFrontLight = hasLight
         DispatchQueue.main.async {
-            self.panelInfo = info
+            self.panelFamily = family
+            self.mcuVersion = mcu
             self.hasFrontLight = hasLight
         }
         
@@ -516,14 +534,14 @@ class DisplayManager: ObservableObject {
     static func panelDescription(family: UInt8?, mcu: UInt8) -> String {
         let panel: String
         switch family {
-        case 0x01?: panel = "13K Color"
-        case 0x02?: panel = "13K Monochrome"
-        case let value?: panel = String(format: "13K (model 0x%02X)", value)
-        case nil: panel = "13K"
+        case 0x01?: panel = L("13K Color")
+        case 0x02?: panel = L("13K Monochrome")
+        case let value?: panel = String(format: L("13K (model 0x%02X)"), value)
+        case nil: panel = L("13K")
         }
         switch mcu & 0xFE {
-        case 0x30: return "\(panel), front light"
-        case 0x10: return "\(panel), no front light"
+        case 0x30: return String(format: L("%@, front light"), panel)
+        case 0x10: return String(format: L("%@, no front light"), panel)
         default: return panel
         }
     }
