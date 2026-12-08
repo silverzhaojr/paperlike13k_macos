@@ -1,0 +1,37 @@
+name: Build
+
+on:
+  push:
+    tags:
+      - "*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build and zip the app for Apple Silicon and Intel
+        run: |
+          for arch in arm64 x86_64; do
+            rm -rf Paperlike13KControl.app
+            ARCH=$arch bash build.sh
+            lipo -archs Paperlike13KControl.app/Contents/MacOS/Paperlike13KControl
+            ditto -c -k --keepParent Paperlike13KControl.app "Paperlike13KControl-${{ github.ref_name }}-$arch.zip"
+          done
+
+      - name: Upload the zips
+        uses: actions/upload-artifact@v4
+        with:
+          name: Paperlike13KControl
+          path: Paperlike13KControl-*.zip
+
+      - name: Attach the zips to the release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: Paperlike13KControl-*.zip
