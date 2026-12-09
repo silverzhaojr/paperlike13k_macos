@@ -230,6 +230,13 @@ struct SettingsView: View {
     @ObservedObject private var language = LanguageState.shared
     @StateObject private var recording = RecordingState()
     @StateObject private var loginItem = LoginItemState()
+
+    /// Version and build number from the app's Info.plist (set in build.sh), e.g. "0.3 (3)".
+    private var versionText: String {
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"
+        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "?"
+        return "\(version) (\(build))"
+    }
     
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -284,6 +291,11 @@ struct SettingsView: View {
             .padding(.top, 8)
         Form {
             Section {
+                HStack {
+                    Text(L("Version"))
+                    Spacer()
+                    Text(verbatim: versionText)
+                }
                 HStack {
                     Text(verbatim: "GitHub")
                     Spacer()
