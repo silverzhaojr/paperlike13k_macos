@@ -56,3 +56,6 @@
 "13K" = "13K";
 "%@, front light" = "%@，有前光";
 "%@, no front light" = "%@，无前光";
+
+/* Settings: about */
+"About" = "关于";

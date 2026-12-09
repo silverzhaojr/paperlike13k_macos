@@ -57,8 +57,8 @@ class SettingsWindowManager {
                                defer: false)
             win.title = L("Settings")
             win.contentViewController = hostingController
-            // Match the menu's outer size (280 x 380): the frame includes the title bar.
-            win.setContentSize(win.contentRect(forFrameRect: NSRect(x: 0, y: 0, width: 280, height: 380)).size)
+            // Initial size. The window can be resized; the shortcut hints wrap to the width.
+            win.setContentSize(NSSize(width: 280, height: 420))
             win.center()
             win.isReleasedWhenClosed = false
             self.window = win
@@ -244,9 +244,11 @@ struct SettingsView: View {
             Text(L("A shortcut must include ⌘, ⌥, or ⌃. Shift can be added, but not used alone."))
                 .font(.caption)
                 .foregroundColor(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
             Text(L("Global shortcuts do not require Accessibility permission."))
                 .font(.caption)
                 .foregroundColor(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
         }
         Text(L("General"))
             .font(.headline)
@@ -273,6 +275,19 @@ struct SettingsView: View {
                         Text(verbatim: "English").tag(AppLanguage.english)
                     }
                     .labelsHidden()
+                }
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        Text(L("About"))
+            .font(.headline)
+            .padding(.top, 8)
+        Form {
+            Section {
+                HStack {
+                    Text(verbatim: "GitHub")
+                    Spacer()
+                    Link("silverzhaojr/paperlike13k_macos", destination: URL(string: "https://github.com/silverzhaojr/paperlike13k_macos")!)
                 }
             }
         }
