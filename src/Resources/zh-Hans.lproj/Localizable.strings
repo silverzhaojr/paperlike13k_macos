@@ -17,14 +17,14 @@
 "Mode Active" = "动态模式";
 
 /* Controls */
-"Contrast:" = "对比度：";
-"Front Light:" = "前光：";
+"Contrast" = "对比度";
+"Front Light" = "前光";
 "Off" = "关闭";
 "Cold" = "冷光";
 "Warm" = "暖光";
 "Mix" = "混合";
-"Brightness:" = "亮度：";
-"Color Temperature:" = "色温：";
+"Brightness" = "亮度";
+"Color Temperature" = "色温";
 
 /* Settings */
 "Shortcuts" = "快捷键";

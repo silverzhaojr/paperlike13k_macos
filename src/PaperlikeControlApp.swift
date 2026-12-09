@@ -310,7 +310,7 @@ struct SettingsView: View {
     private func shortcutRow(_ action: ShortcutAction) -> some View {
         VStack(alignment: .leading, spacing: 2) {
         HStack {
-            Text(verbatim: "\(action.title):")
+            Text(verbatim: action.title)
             Spacer()
             Button(action: {
                 // Clicking again while recording cancels it.
@@ -470,8 +470,8 @@ struct ContentView: View {
 
             VStack(alignment: .leading, spacing: 4) {
                 HStack {
-                    Text(L("Contrast:"))
-                        .frame(width: 100, alignment: .leading)
+                    Text(L("Contrast"))
+                    Spacer()
                     Text("\(manager.speed)").monospacedDigit()
                 }
                 Slider(value: Binding(
@@ -483,7 +483,7 @@ struct ContentView: View {
             // Front light, brightness and color temperature are only there on a display with a front light.
             if manager.hasFrontLight {
             VStack(alignment: .leading, spacing: 4) {
-                Text(L("Front Light:"))
+                Text(L("Front Light"))
                 Picker("", selection: Binding(
                     get: { manager.frontLight },
                     set: { manager.updateFrontLight($0) }
@@ -498,8 +498,8 @@ struct ContentView: View {
 
             VStack(alignment: .leading, spacing: 4) {
                 HStack {
-                    Text(L("Brightness:"))
-                        .frame(width: 80, alignment: .leading)
+                    Text(L("Brightness"))
+                    Spacer()
                     Text("\(manager.brightness)").monospacedDigit()
                 }
                 Slider(value: Binding(
@@ -510,7 +510,8 @@ struct ContentView: View {
 
             VStack(alignment: .leading, spacing: 4) {
                 HStack {
-                    Text(L("Color Temperature:"))
+                    Text(L("Color Temperature"))
+                    Spacer()
                     Text("\(manager.temperature)").monospacedDigit()
                 }
                 Slider(value: Binding(
