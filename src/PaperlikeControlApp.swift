@@ -451,20 +451,20 @@ struct ContentView: View {
             Group {
             HStack(spacing: 6) {
                 ForEach(modeOptions, id: \.value) { modeOption in
-                    // Style and hit area live inside the label: with .plain, modifiers applied outside
-                    // the Button are not clickable, only the text was.
-                    Button {
-                        manager.updateMode(modeOption.value)
-                    } label: {
-                        Text(modeOption.title)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 5)
-                            .background(manager.mode == modeOption.value ? Color.accentColor : Color.secondary.opacity(0.2))
-                            .foregroundColor(manager.mode == modeOption.value ? .white : .primary)
-                            .cornerRadius(6)
-                            .contentShape(RoundedRectangle(cornerRadius: 6))
+                    // The selected mode is the prominent (accent-coloured) system button.
+                    if manager.mode == modeOption.value {
+                        Button(modeOption.title) {
+                            manager.updateMode(modeOption.value)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .frame(maxWidth: .infinity)
+                    } else {
+                        Button(modeOption.title) {
+                            manager.updateMode(modeOption.value)
+                        }
+                        .buttonStyle(.bordered)
+                        .frame(maxWidth: .infinity)
                     }
-                    .buttonStyle(.plain)
                 }
             }
 
