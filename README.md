@@ -7,8 +7,7 @@ Menu bar app for the Dasung Paperlike 13K e-ink monitors (tested on the 13KF: mo
 It talks to the display controller over the CH340 USB serial port.
 
 <p align="center">
-  <img src="docs/screenshot01.png" alt="Paperlike Control menu" width="280">
-  <img src="docs/screenshot02.png" alt="Paperlike Control settings" width="280">
+  <img src="docs/screenshot_en.png" alt="Paperlike Control" width="600">
 </p>
 
 ## Download

@@ -7,8 +7,7 @@
 它通过 CH340 USB 串口与显示器的控制器通信。
 
 <p align="center">
-  <img src="screenshot01.png" alt="Paperlike Control 菜单" width="280">
-  <img src="screenshot02.png" alt="Paperlike Control 设置" width="280">
+  <img src="screenshot_zh_cn.png" alt="Paperlike Control" width="600">
 </p>
 
 ## 下载
